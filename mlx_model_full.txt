@@ -1,0 +1,40 @@
+[LONGITUDINAL]
+input={aS, dS, lBt0, lp, dI, HCn, dE, k, w, lEP_50, kI, laE}
+
+EQUATION:
+odeType=stiff
+
+g = 23          ; virus clearance rate [1/day]
+
+;parameter transformations
+V0_set = 0.01/1e3    ;viral load at 30 copies/mL detection limit
+Bt0 = 10^(lBt0) ; infectivity rate
+pi = 10^(lp)
+EP_50 = 10^lEP_50
+aE = 10^laE
+
+V_0 = V0_set
+P_0 = g * V0_set/(pi)
+S_0 = aS/dS
+E_0 = aE/dE
+
+Bte = Bt0
+
+if P<1e-6
+	Innate = kI
+else
+	Innate = kI*P^HCn
+end
+
+;ODE model equations
+ddt_S = aS - dS*S - Bte*S*V	;susceptible cells [cells/uL]
+ddt_P = Bte*S*V - k*E*P - dI*Innate*P
+ddt_V = pi*P - g*V - Bte*S*V  	;productive virus [virus/uL]
+ddt_E = aE + w*E*P/(P+EP_50) - dE*E  	;effector cells
+
+Vout = log10(V*1e3)
+
+OUTPUT:
+output={Vout}
+
+

@@ -1,0 +1,328 @@
+---
+title: "Fake calibration"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+## Libraries and function sources
+
+```{r libraries}
+library(tidyverse)
+library(glue)
+library(lixoftConnectors)
+root <- rprojroot::find_rstudio_root_file
+theme_set(theme_bw())
+
+
+source(root("mlx-model-funs.R"))
+source(root("parm-comp.R"))
+
+obs_data = read_csv("test.csv")
+
+```
+
+```{r init-monolix}
+initializeLixoftConnectors()
+```
+
+```{r patch-rsimlx}
+library(Rsmlx)
+
+check_env <- asNamespace("Rsmlx")
+
+unlockBinding("buildVar.check", check_env)
+
+original_check <- get("buildVar.check", envir = check_env)
+
+body_text <- deparse(body(original_check))
+body_text <- gsub(
+  '!is.null(fix.param0) && !(fix.param0 %in% p)',
+  '!is.null(fix.param0) && !all(fix.param0 %in% p)',
+  body_text, fixed = TRUE
+)
+body(original_check) <- parse(text = body_text)
+
+assign("buildVar.check", original_check, envir = check_env)
+lockBinding("buildVar.check", check_env)
+
+```
+
+---
+
+## Set up Monolix project
+
+
+```{r setup-project}
+variable_types <- tribble(
+  ~var_name, ~type,
+  "id",      "id",
+  "time",    "time",
+  "V_true",       "ignore",
+  "V_obs",       "contcov",
+  "log10_V_obs", "observation",
+  "censored",    "cens"
+)
+```
+
+
+```{r effector-fit}
+project_recipe(
+  model_text_file   = "mlx_model_full.txt",
+  data_file         = "test.csv",
+  variable_types    = variable_types,
+  error_model       = "constant",
+  obs_dist          = "normal",
+  initial_estimates = TRUE
+)
+save_project(mlx_model_here("effector"))
+
+flip_all_re(on = F)
+
+setIndividualParameterDistribution(lBt0   = "normal",
+                                   lp     = "normal",
+                                   lEP_50 = "normal",
+                                   laE    = "normal",
+                                   HCn = "normal")
+
+setPopulationParameterInformation(
+  kI_pop      = list(initialValue = 1,       method = "FIXED"),
+  HCn_pop      = list(initialValue = 0,       method = "FIXED"),
+  k_pop      = list(initialValue = 1,       method = "FIXED")
+)
+
+setPopulationParameterInformation(
+  lBt0_pop      = list(initialValue = -4, method = "MLE"),
+  aS_pop      = list(initialValue = 100, method = "MLE"),
+  dS_pop      = list(initialValue = 0.1, method = "MLE")
+)
+
+setIndividualParameterVariability(
+  lBt0 = T,
+  aS  = T,
+  w  = T,
+  lp = T
+)
+
+initial_runs()
+
+setIndividualParameterVariability(
+  lBt0   = FALSE,
+  lp = FALSE
+)
+
+runScenario()
+save_project(mlx_model_here("effector"))
+
+read_delim(mlx_model_here("effector/ChartsData/IndividualFits/log10_V_obs_fits.txt")) %>%
+  rename(id = ID) %>%
+  ggplot(aes(x = time, y = indivPredMode)) +
+  geom_line(aes(group = id)) +
+  geom_point(data = obs_data, aes(y = log10_V_obs))
+
+
+read_delim(mlx_model_here("effector/ChartsData/IndividualFits/log10_V_obs_fits.txt")) %>%
+  rename(id = ID) %>%
+  ggplot(aes(x = time, y = indivPredMode)) +
+  geom_line(aes(group = id)) +
+  geom_point(data = obs_data, aes(y = log10_V_obs)) +
+  facet_wrap(~id)
+
+```
+
+```{r effector-fit-auto}
+
+project_recipe(
+  model_text_file   = "mlx_model_full.txt",
+  data_file         = "test.csv",
+  variable_types    = variable_types,
+  error_model       = "constant",
+  obs_dist          = "normal",
+  initial_estimates = TRUE
+)
+
+setIndividualParameterDistribution(lBt0   = "normal",
+                                   lp     = "normal",
+                                   lEP_50 = "normal",
+                                   laE    = "normal",
+                                   HCn = "normal")
+
+setPopulationParameterInformation(
+  kI_pop      = list(initialValue = 1,       method = "FIXED"),
+  HCn_pop      = list(initialValue = 0,       method = "FIXED"),
+  k_pop      = list(initialValue = 1,       method = "FIXED")
+)
+setIndividualParameterVariability(
+  kI = F,
+  HCn  = F,
+  k  = F
+)
+
+setPopulationParameterInformation(
+  lBt0_pop      = list(initialValue = -4, method = "MLE"),
+  aS_pop      = list(initialValue = 100, method = "MLE"),
+  dS_pop      = list(initialValue = 0.1, method = "MLE")
+)
+
+save_project(mlx_model_here("effector-auto"))
+
+
+buildVar(project = mlx_model_here("effector-auto"),
+         fix.param0 = c("HCn", "kI", "k"))
+
+save_project(mlx_model_here("effector-auto-var"))
+
+
+read_delim(mlx_model_here("effector-auto-var/ChartsData/IndividualFits/log10_V_obs_fits.txt")) %>%
+  rename(id = ID) %>%
+  ggplot(aes(x = time, y = indivPredMode)) +
+  geom_line(aes(group = id)) +
+  geom_point(data = obs_data, aes(y = log10_V_obs)) +
+  facet_wrap(~id)
+
+
+effector_test <- merge_parms(true_parms(), get_pop_parms())
+print(effector_test, n = Inf)
+
+plot_parm_comparison(effector_test)
+
+
+```
+
+```{r holte-fit}
+project_recipe(
+  model_text_file   = "mlx_model_full.txt",
+  data_file         = "test.csv",
+  variable_types    = variable_types,
+  error_model       = "constant",
+  obs_dist          = "normal",
+  initial_estimates = TRUE
+)
+
+save_project(mlx_model_here("holte"))
+
+flip_all_re(on = F)
+
+setIndividualParameterDistribution(lBt0   = "normal",
+                                   lp     = "normal",
+                                   lEP_50 = "normal",
+                                   laE    = "normal",
+                                   k = "normal")
+
+setPopulationParameterInformation(
+  kI_pop      = list(initialValue = 1,       method = "FIXED"),
+  k_pop      = list(initialValue = 0,       method = "FIXED"),
+  lEP_50_pop      = list(initialValue = 1,       method = "FIXED"),
+  w_pop      = list(initialValue = 1,       method = "FIXED"),
+  dE_pop      = list(initialValue = 1,       method = "FIXED"),
+  laE_pop      = list(initialValue = 1,       method = "FIXED")
+)
+
+
+setPopulationParameterInformation(
+  lBt0_pop      = list(initialValue = -4, method = "MLE"),
+  aS_pop      = list(initialValue = 100, method = "MLE"),
+  dS_pop      = list(initialValue = 0.1, method = "MLE")
+)
+
+setIndividualParameterVariability(
+  lBt0 = T,
+  aS  = T,
+  dI = T
+)
+
+getPopulationParameterInformation()
+
+initial_runs()
+
+save_project(mlx_model_here("holte"))
+
+read_delim(mlx_model_here("holte/ChartsData/IndividualFits/log10_V_obs_fits.txt")) %>%
+  rename(id = ID) %>%
+  ggplot(aes(x = time, y = indivPredMode)) +
+  geom_line(aes(group = id)) +
+  geom_point(data = obs_data, aes(y = log10_V_obs)) +
+  theme_bw() +
+  facet_wrap(~id)
+
+holte_test <- merge_parms(true_parms(), read_pop_pred("holte"))
+print(effector_test, n = Inf)
+
+plot_parm_comparison(holte_test)
+
+```
+
+
+```{r}
+
+effector_mod = read_delim(mlx_model_here("effector-auto-var/ChartsData/IndividualFits/log10_V_obs_fits.txt")) %>%
+  mutate(id = ID, model = "effector")
+
+holte_mod = read_delim(mlx_model_here("holte/ChartsData/IndividualFits/log10_V_obs_fits.txt")) %>%
+  mutate(id = ID, model = "holte")
+  
+bind_rows(holte_mod, effector_mod) %>%
+  ggplot(aes(x = time, y = pmax(indivPredMode, log10(20)))) +
+  geom_point(data = obs_data, aes(y = log10_V_obs)) +
+  geom_line(aes(color = model)) +
+  scale_color_manual(values = c("blue", "red")) +
+  theme_bw() +
+  facet_wrap( ~ id) +
+  theme(strip.text = element_blank(), legend.position = "bottom")
+
+```
+
+
+```{r}
+
+holte_test <- merge_parms(true_parms(), read_pop_pred("holte")) %>%
+  select(parameter, type, holte = fitted_value)
+full_test <- merge_parms(true_parms(), read_pop_pred("effector-auto-var")) %>%
+  rename(effector = fitted_value) %>%
+  left_join(holte_test, by = c("parameter", "type"))
+
+
+
+full_test %>%
+  filter(type == "population" & !parameter %in% c("k_pop")) %>%
+  rename(true = true_value) %>%
+  pivot_longer(col = c(true, holte, effector)) %>%
+  mutate(log10value = if_else(
+    parameter %in% c("lBt0_pop", "laE_pop", "lp_pop", "lEP_50_pop"),
+    value,
+    log10(value)
+  )) %>%
+  filter(value != 1) %>%
+  mutate(parameter = fct_reorder(parameter, name, n_distinct)) %>%
+  ggplot(aes(x = name, y = log10value, color = name)) +
+  geom_point() +
+  scale_color_manual(values = c("blue", "red", "black")) +
+  facet_wrap(~ parameter, scales = "free", strip.position = "bottom") +
+  theme(strip.placement = "outside", strip.background = element_blank())
+
+```
+
+
+```{r}
+
+true_indiv = read_csv("true_indiv.csv")
+
+read_ind_pred("Holte") %>%
+  left_join(true_indiv, by = "id") %>%
+  rename(dE = dE_rate) %>%
+  pivot_longer(cols = c(aE, theta, dE)) %>%
+  ggplot(aes(x = dI_mode, y = value)) +
+  geom_point() +
+  scale_y_log10() +
+  facet_wrap(~name, strip.position = "left", scales = "free_y") +
+  theme_bw() +
+  theme(strip.placement = "outside", strip.background = element_blank()) +
+  labs(y = "")
+
+
+```
+
+
